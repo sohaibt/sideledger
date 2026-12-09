@@ -4,6 +4,8 @@ A local CLI that gives you a per-turn receipt of what your coding agent changed 
 
 A clean Git diff can hide a dropped table. File rollback does not undo a deploy. sideledger records each Bash command your agent runs in Claude Code, rates whether it can be undone, and warns you before you commit.
 
+![sideledger terminal demo](docs/sideledger-demo.gif)
+
 ```
 sideledger receipt: session sess-1, turn 1
 
@@ -102,3 +104,8 @@ The tests include labelled command and secret sets that measure detection, false
 ## License
 
 MIT
+
+## Related open-source tools
+
+- [agent-readback](https://github.com/sohaibt/agent-readback) — Verify what an AI agent actually changed in files, SQLite rows, or API records.
+- [arabic-pii](https://github.com/sohaibt/arabic-pii) — Mask Saudi/GCC IDs, IBANs, phones, and Arabic names before they reach an LLM (includes a Claude Code hook).
