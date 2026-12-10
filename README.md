@@ -24,11 +24,11 @@ Limits: sideledger reads command text only. A side effect hidden inside a script
 ## Install
 
 ```sh
-pip install git+https://github.com/sohaibt/sideledger
+pipx install sideledger
 sideledger install
 ```
 
-Not on PyPI yet; this installs from GitHub. Python 3.10 or newer, no dependencies. `sideledger install` adds three hooks to `~/.claude/settings.json` and keeps everything else in that file. Use `--settings PATH` for another file. New Claude Code sessions are then recorded.
+Or install with `pip install sideledger` / run with `uvx sideledger`. Python 3.10 or newer, no dependencies. `sideledger install` adds three hooks to `~/.claude/settings.json` and keeps everything else in that file. Use `--settings PATH` for another file. New Claude Code sessions are then recorded.
 
 | Hook | Why |
 | --- | --- |
