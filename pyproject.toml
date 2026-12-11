@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sideledger"
-version = "0.1.0"
+version = "0.1.1"
 description = "A per-turn receipt of what a coding agent changed outside the repo: deploys, pushes, database writes and cloud changes."
 readme = "README.md"
 license = "MIT"
