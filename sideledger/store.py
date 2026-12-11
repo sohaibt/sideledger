@@ -85,6 +85,11 @@ def record(conn, session, cwd, command, failed, now=None):
         conn.execute("DELETE FROM turns WHERE ts < ? AND session != ?", (cutoff, session))
 
 
+def current_turn(conn, session):
+    row = conn.execute("SELECT turn FROM turns WHERE session = ?", (session,)).fetchone()
+    return row["turn"] if row else None
+
+
 def actions(conn, session, turn=None):
     if turn is None:
         return conn.execute("SELECT * FROM actions WHERE session = ? ORDER BY id", (session,)).fetchall()

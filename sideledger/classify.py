@@ -43,6 +43,12 @@ HTTP_VALUE_FLAGS = ("-o", "-H", "-d", "-X", "-u", "-A", "-e", "-b", "-c", "-F", 
                     "--request", "--user", "--user-agent", "--referer", "--cookie", "--upload-file", "--max-time",
                     "--write-out", "--proxy", "--connect-timeout", "--retry")
 SSH_VALUE_FLAGS = ("-i", "-p", "-l", "-o", "-F", "-J", "-b", "-c", "-D", "-E", "-L", "-R", "-S", "-W", "-w", "-e", "-m", "-Q")
+# SQL text piped into a database client: `echo "DROP TABLE x" | psql`. The statement is in the command text,
+# so it is rated as if it had been passed with -c.
+SQL_CLIENTS = r"(?:psql|mysql|mariadb|sqlite3|cockroach|clickhouse-client)"
+PIPED_SQL = re.compile(r"(?:\b(?:echo|printf)\s+(?:-\w+\s+)*|\bcat\s+<<-?)"
+                       r"(\"(?:[^\"\\]|\\.)*\"|'[^']*'|[^|;&\n]+?)\s*\|\s*(?:sudo\s+(?:-\S+\s+(?:[^-\s|]\S*\s+)?)*)?"
+                       r"(" + SQL_CLIENTS + r"\b[^|;&\n]*)")
 DB_CLIENTS = ("psql", "mysql", "mariadb", "redis-cli", "pg_dump", "pg_restore", "mysqldump", "mongosh", "mongo", "clickhouse-client")
 
 
@@ -160,7 +166,11 @@ def _unwrap(tokens):
 
 def _commands(text):
     """Yield the token list of every command the text would run, as far as the text shows."""
-    pieces, subs = _split(_attach_heredocs(text))
+    text = _attach_heredocs(text)
+    for piped in PIPED_SQL.finditer(text):
+        statement = _tokens(piped.group(1))
+        yield _tokens(piped.group(2)) + ["-c", " ".join(statement) or piped.group(1)]
+    pieces, subs = _split(text)
     for sub in subs:
         yield from _commands(sub)
     for piece in pieces:

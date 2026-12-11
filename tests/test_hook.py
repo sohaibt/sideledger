@@ -3,12 +3,13 @@ import os
 import pathlib
 import shlex
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
 
 from sideledger import store
-from tests.helpers import fire, run
+from tests.helpers import ROOT, fire, run
 
 
 class Base(unittest.TestCase):
@@ -76,6 +77,55 @@ class HookTest(Base):
         self.assertTrue((self.home / "hook-errors.log").exists())
 
 
+class TurnEndTest(Base):
+    def stop(self, **overrides):
+        result = fire(self.home, "stop", **overrides)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_a_turn_with_an_irreversible_action_shows_a_note(self):
+        fire(self.home, "prompt")
+        fire(self.home, "bash_local")
+        fire(self.home, "bash_deploy")
+        note = json.loads(self.stop())
+        self.assertEqual(list(note), ["systemMessage"])
+        self.assertIn("1 irreversible", note["systemMessage"])
+        self.assertIn("fly deploy --access-token [REDACTED]", note["systemMessage"])
+        self.assertIn("sideledger receipt", note["systemMessage"])
+        self.assertNotIn("TOKENCANARY", note["systemMessage"])
+        self.assertNotIn("pytest", note["systemMessage"])
+
+    def test_a_local_turn_prints_nothing(self):
+        fire(self.home, "prompt")
+        fire(self.home, "bash_local")
+        self.assertEqual(self.stop(), "")
+
+    def test_only_the_turn_that_just_ended_counts(self):
+        fire(self.home, "prompt")
+        fire(self.home, "bash_deploy")
+        fire(self.home, "prompt")
+        fire(self.home, "bash_local")
+        self.assertEqual(self.stop(), "")
+
+    def test_an_unknown_session_prints_nothing(self):
+        self.assertEqual(self.stop(session_id="never-seen"), "")
+
+    def test_never_blocks_the_agent(self):
+        fire(self.home, "prompt")
+        fire(self.home, "bash_deploy")
+        note = json.loads(self.stop(stop_hook_active=True))
+        self.assertNotIn("decision", note)
+        self.assertNotIn("continue", note)
+
+    def test_a_long_turn_is_cut_short(self):
+        fire(self.home, "prompt")
+        for n in range(8):
+            fire(self.home, "bash_deploy", tool_input=dict(command="fly deploy --app a%d" % n))
+        note = json.loads(self.stop())["systemMessage"]
+        self.assertIn("8 irreversible", note)
+        self.assertIn("and 3 more", note)
+
+
 class InstallTest(Base):
     def settings(self):
         return self.tmp / "settings.json"
@@ -88,8 +138,20 @@ class InstallTest(Base):
         self.assertEqual(hooks["PostToolUse"][0]["matcher"], "Bash")
         self.assertEqual(hooks["PostToolUseFailure"][0]["matcher"], "Bash")
         self.assertNotIn("matcher", hooks["UserPromptSubmit"][0])
-        for event in ("PostToolUse", "PostToolUseFailure", "UserPromptSubmit"):
+        self.assertNotIn("matcher", hooks["Stop"][0])
+        for event in ("PostToolUse", "PostToolUseFailure", "UserPromptSubmit", "Stop"):
             self.assertEqual(hooks[event][0]["hooks"], [dict(type="command", command=expected)])
+
+    def test_the_turn_note_can_be_left_out_and_taken_out_again(self):
+        other = dict(hooks=[dict(type="command", command="other-tool")])
+        self.settings().write_text(json.dumps(dict(hooks=dict(Stop=[other]))))
+        run(self.home, "install", "--settings", str(self.settings()))
+        self.assertEqual(len(json.loads(self.settings().read_text())["hooks"]["Stop"]), 2)
+        result = run(self.home, "install", "--no-turn-receipt", "--settings", str(self.settings()))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        hooks = json.loads(self.settings().read_text())["hooks"]
+        self.assertEqual(hooks["Stop"], [other])
+        self.assertIn("PostToolUse", hooks)
 
     def test_keeps_existing_settings_and_other_hooks(self):
         other = dict(matcher="Bash", hooks=[dict(type="command", command="other-tool")])
@@ -169,6 +231,12 @@ class DoctorTest(Base):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("all good", result.stdout)
 
+    def test_the_turn_note_is_optional(self):
+        run(self.home, "install", "--no-turn-receipt", "--settings", str(self.settings()))
+        result = self.doctor()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("No note at the end of a turn", result.stdout)
+
     def test_fails_when_not_installed(self):
         result = self.doctor()
         self.assertEqual(result.returncode, 1)
@@ -187,6 +255,61 @@ class DoctorTest(Base):
         run(self.home, "install", "--settings", str(self.settings()))
         run(self.home, "hook", stdin="not json")
         self.assertEqual(self.doctor().returncode, 1)
+
+
+class PreCommitTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.repo = pathlib.Path(os.path.realpath(self.tmp)) / "repo"
+        self.repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        self.hook = self.repo / ".git" / "hooks" / "pre-commit"
+
+    def git(self, *args):
+        env = dict(os.environ, SIDELEDGER_HOME=str(self.home), PYTHONPATH=str(ROOT), GIT_AUTHOR_NAME="t",
+                   GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
+        env.pop("CLAUDECODE", None)
+        return subprocess.run(["git", *args], cwd=self.repo, capture_output=True, text=True, env=env)
+
+    def test_adds_a_hook_that_stops_a_commit(self):
+        result = run(self.home, "install", "--pre-commit", cwd=self.repo)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(os.access(self.hook, os.X_OK))
+        self.assertIn("sideledger check", self.hook.read_text())
+        (self.repo / "a.txt").write_text("a")
+        self.git("add", "a.txt")
+        self.assertEqual(self.git("commit", "-q", "-m", "clean").returncode, 0)
+        fire(self.home, "bash_deploy", cwd=str(self.repo))
+        (self.repo / "a.txt").write_text("b")
+        self.git("add", "a.txt")
+        blocked = self.git("commit", "-q", "-m", "after a deploy")
+        self.assertEqual(blocked.returncode, 1)
+        self.assertIn("unreviewed irreversible", blocked.stdout + blocked.stderr)
+
+    def test_running_twice_is_fine(self):
+        run(self.home, "install", "--pre-commit", cwd=self.repo)
+        result = run(self.home, "install", "--pre-commit", cwd=self.repo)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("already runs", result.stdout)
+
+    def test_leaves_someone_elses_hook_alone(self):
+        self.hook.parent.mkdir(parents=True, exist_ok=True)
+        self.hook.write_text("#!/bin/sh\nnpm test\n")
+        result = run(self.home, "install", "--pre-commit", cwd=self.repo)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("sideledger check || exit 1", result.stderr)
+        self.assertEqual(self.hook.read_text(), "#!/bin/sh\nnpm test\n")
+
+    def test_outside_a_repo_is_an_error(self):
+        outside = self.tmp / "plain"
+        outside.mkdir()
+        result = run(self.home, "install", "--pre-commit", cwd=outside, env=dict(GIT_CEILING_DIRECTORIES=str(self.tmp)))
+        self.assertEqual(result.returncode, 2)
+
+    def test_does_not_touch_claude_code_settings(self):
+        settings = self.tmp / "settings.json"
+        run(self.home, "install", "--pre-commit", "--settings", str(settings), cwd=self.repo)
+        self.assertFalse(settings.exists())
 
 
 if __name__ == "__main__":
