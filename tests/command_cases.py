@@ -259,6 +259,27 @@ SIDE_EFFECTS = [
     ("docker compose exec db psql", "local", "unknown"),
     ("docker compose -f a.yml run web ./x", "local", "unknown"),
     ("podman run img", "local", "unknown"),
+    # Data lost inside this machine, which a Git diff cannot show.
+    ("git reset --hard origin/main", "local", "irreversible"),
+    ("git clean -fdx", "local", "irreversible"),
+    ("git -C app clean -f -d", "local", "irreversible"),
+    ("git stash drop", "local", "irreversible"),
+    ("git stash clear", "local", "irreversible"),
+    ("docker compose down -v", "local", "irreversible"),
+    ("docker-compose down --volumes", "local", "irreversible"),
+    ("docker compose -f dev.yml down -v --remove-orphans", "local", "irreversible"),
+    ("docker volume rm pgdata", "local", "irreversible"),
+    ("docker volume prune -f", "local", "irreversible"),
+    ("docker system prune -a --volumes", "local", "irreversible"),
+    ('rm -rf "$BUILD_DIR"', "local", "unknown"),
+    ("rm -rf ${OUT}/cache", "local", "unknown"),
+    # SQL that is in the command text, even when piped in.
+    ('echo "DROP TABLE users;" | psql $DATABASE_URL', "database", "irreversible"),
+    ("printf 'delete from t;' | sqlite3 app.db", "database", "irreversible"),
+    ("echo 'TRUNCATE logs' | sudo -u postgres psql app", "database", "irreversible"),
+    ("cat <<EOF | psql\nDROP TABLE x;\nEOF", "database", "irreversible"),
+    ("cat wipe.sql | psql", "database", "unknown"),
+    ("prisma db push --force-reset", "database", "irreversible"),
 ]
 
 BENIGN = [
@@ -283,4 +304,6 @@ BENIGN = [
     "aws s3 rm s3://a --recursive --dryrun", "terraform output up", "terraform plan -destroy",
     "rm -rf /tmp/a", "rm -rf /private/tmp/a", "rm -rf /var/folders/ab/c", "curl http://localhost:3000/x -X DELETE",
     "curl http://user@localhost:3000/x", "docker logs web", "docker compose logs", "docker compose up -d --build",
+    "docker compose down", "git reset HEAD~1", "git reset --soft HEAD~1", "git clean -n", "git clean -nfd",
+    "git clean --dry-run -fd", "git stash pop", "echo 'DROP TABLE x' > notes.sql", "echo psql | grep x",
 ]
