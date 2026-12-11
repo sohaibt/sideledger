@@ -136,5 +136,58 @@ class InstallTest(Base):
         self.assertEqual(stat.S_IMODE(real.stat().st_mode), 0o640)
 
 
+class TemporaryInterpreterTest(unittest.TestCase):
+    def test_cache_paths_are_temporary(self):
+        from sideledger.__main__ import _temporary_interpreter
+        for path in ("/home/a/.cache/uv/archive-v0/qMN-R/bin/python",
+                     "/Users/a/Library/Caches/uv/environments-v2/x/bin/python3",
+                     "C:\\Users\\a\\AppData\\Local\\uv\\cache\\archive-v0\\x\\Scripts\\python.exe",
+                     "/home/a/.local/pipx/.cache/1a2b/bin/python"):
+            self.assertTrue(_temporary_interpreter(path), path)
+        for path in ("/home/a/.local/share/uv/tools/sideledger/bin/python",
+                     "/home/a/.local/pipx/venvs/sideledger/bin/python", "/usr/bin/python3"):
+            self.assertFalse(_temporary_interpreter(path), path)
+
+    def test_a_custom_uv_cache_counts(self):
+        from sideledger.__main__ import _temporary_interpreter
+        os.environ["UV_CACHE_DIR"] = "/opt/uvcache"
+        self.addCleanup(os.environ.pop, "UV_CACHE_DIR", None)
+        self.assertTrue(_temporary_interpreter("/opt/uvcache/x/bin/python"))
+        self.assertFalse(_temporary_interpreter("/opt/uvcache-other/bin/python"))
+
+
+class DoctorTest(Base):
+    def settings(self):
+        return self.tmp / "settings.json"
+
+    def doctor(self):
+        return run(self.home, "doctor", "--settings", str(self.settings()))
+
+    def test_passes_after_install(self):
+        run(self.home, "install", "--settings", str(self.settings()))
+        result = self.doctor()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("all good", result.stdout)
+
+    def test_fails_when_not_installed(self):
+        result = self.doctor()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("sideledger install", result.stdout)
+
+    def test_fails_when_the_interpreter_is_gone(self):
+        command = shlex.quote(str(self.tmp / "gone" / "python")) + " -m sideledger hook"
+        hooks = dict((event, [dict(hooks=[dict(type="command", command=command)])])
+                     for event in ("UserPromptSubmit", "PostToolUse", "PostToolUseFailure"))
+        self.settings().write_text(json.dumps(dict(hooks=hooks)))
+        result = self.doctor()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no longer exists", result.stdout)
+
+    def test_fails_when_hooks_logged_errors(self):
+        run(self.home, "install", "--settings", str(self.settings()))
+        run(self.home, "hook", stdin="not json")
+        self.assertEqual(self.doctor().returncode, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

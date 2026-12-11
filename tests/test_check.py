@@ -119,5 +119,20 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(run(self.home, "retention", "0").returncode, 2)
 
 
+    def test_warns_when_the_hooks_cannot_run(self):
+        settings = self.tmp / "settings.json"
+        command = str(self.tmp / "gone" / "python") + " -m sideledger hook"
+        settings.write_text('{"hooks": {"PostToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "%s"}]}]}}' % command)
+        result = run(self.home, "check", "--settings", str(settings), cwd=self.repo)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("nothing is being recorded", result.stderr)
+
+    def test_quiet_when_the_hooks_are_fine(self):
+        settings = self.tmp / "settings.json"
+        run(self.home, "install", "--settings", str(settings))
+        result = run(self.home, "check", "--settings", str(settings), cwd=self.repo)
+        self.assertEqual(result.stderr, "")
+
+
 if __name__ == "__main__":
     unittest.main()
