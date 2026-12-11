@@ -2,9 +2,11 @@
 
 A local CLI that gives you a per-turn receipt of what your coding agent changed **outside the repo**: deploys, pushes, database writes and cloud changes.
 
-A clean Git diff can hide a dropped table. File rollback does not undo a deploy. sideledger records each Bash command your agent runs in Claude Code, rates whether it can be undone, and warns you before you commit.
+A clean Git diff can hide a dropped table. File rollback does not undo a deploy. sideledger records each Bash command your agent runs in Claude Code, rates whether it can be undone, and, with a one-line pre-commit hook, warns you before you commit.
 
-![sideledger terminal demo](docs/sideledger-demo.gif)
+![sideledger terminal demo](https://raw.githubusercontent.com/sohaibt/sideledger/main/docs/sideledger-demo.gif)
+
+Every command in the demo really runs, and the lines under it are its real output. [`docs/make_demo.py`](https://github.com/sohaibt/sideledger/blob/main/docs/make_demo.py) builds it.
 
 ```
 sideledger receipt: session sess-1, turn 1
@@ -24,11 +26,12 @@ Limits: sideledger reads command text only. A side effect hidden inside a script
 ## Install
 
 ```sh
-pipx install sideledger
+pipx install sideledger        # or: uv tool install sideledger
 sideledger install
+sideledger doctor              # checks that the hooks can run
 ```
 
-Or install with `pip install sideledger` / run with `uvx sideledger`. Python 3.10 or newer, no dependencies. `sideledger install` adds three hooks to `~/.claude/settings.json` and keeps everything else in that file. Use `--settings PATH` for another file. New Claude Code sessions are then recorded.
+Install it as a tool, as above. Do not use `uvx` or `pipx run` for `sideledger install`: they run from a cache, the hooks would point into it, and recording stops when that cache is cleaned. `sideledger install` warns if it sees this. Python 3.10 or newer, no dependencies. `sideledger install` adds three hooks to `~/.claude/settings.json` and keeps everything else in that file. Use `--settings PATH` for another file. New Claude Code sessions are then recorded.
 
 | Hook | Why |
 | --- | --- |
@@ -51,6 +54,7 @@ sideledger check                            # exit 1 if this repo has unreviewed
 sideledger ack                              # mark them reviewed
 sideledger ack --id 12                      # mark one action, of any rating
 sideledger retention 30                     # keep 30 days of history (default 90)
+sideledger doctor                           # exit 1 if the hooks are missing or cannot run
 ```
 
 To warn before each commit, in a repo with no pre-commit hook yet:
@@ -66,7 +70,7 @@ If `.git/hooks/pre-commit` already exists, the command above would replace it. A
 
 ## Ratings
 
-The ruleset is public: [`sideledger/rules.json`](sideledger/rules.json). Rules run in order and the first match wins. When a command has several parts, the worst rating is kept.
+The ruleset is public: [`sideledger/rules.json`](https://github.com/sohaibt/sideledger/blob/main/sideledger/rules.json). Rules run in order and the first match wins. When a command has several parts, the worst rating is kept.
 
 | Rating | Meaning |
 | --- | --- |
@@ -100,6 +104,8 @@ python3 -m unittest discover -s tests -t .
 ```
 
 The tests include labelled command and secret sets that measure detection, false alarms and secret leakage.
+
+To rebuild the demo GIF after a change to the output: `pip install pillow`, then `python docs/make_demo.py`.
 
 ## License
 

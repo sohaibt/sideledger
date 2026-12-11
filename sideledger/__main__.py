@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import shlex
 import sqlite3
 import subprocess
@@ -15,6 +16,20 @@ from . import __version__, receipt, store
 HOOK_SUFFIX = " -m sideledger hook"
 # PostToolUseFailure matters: a deploy that exits non-zero may still have changed something.
 HOOK_EVENTS = (("UserPromptSubmit", None), ("PostToolUse", "Bash"), ("PostToolUseFailure", "Bash"))
+DEFAULT_SETTINGS = str(pathlib.Path.home() / ".claude" / "settings.json")
+# uvx and pipx run start sideledger from a cache. A hook that points there stops working, without a word,
+# the day that cache is cleaned.
+TEMPORARY_INTERPRETER = re.compile(r"[/\\]uv[/\\](?:cache[/\\])?(?:archive|environments|builds)-v\d+[/\\]"
+                                   r"|[/\\]pipx[/\\]\.cache[/\\]", re.I)
+INSTALL_HINT = "Install it as a tool instead (pipx install sideledger, or uv tool install sideledger), then run sideledger install again."
+
+
+def _temporary_interpreter(path):
+    cache = os.environ.get("UV_CACHE_DIR")
+    # abspath, not realpath: the venv's python links out of the cache, and the link is what the hook runs.
+    if cache and os.path.abspath(path).startswith(os.path.abspath(cache).rstrip(os.sep) + os.sep):
+        return True
+    return bool(TEMPORARY_INTERPRETER.search(path))
 
 
 def _log_hook_error(exc):
@@ -109,7 +124,65 @@ def cmd_install(args):
         print("sideledger: hooks removed from %s. Your ledger is kept in ~/.sideledger." % args.settings)
     else:
         print("sideledger: hooks added to %s. New Claude Code sessions will be recorded." % args.settings)
+        if _temporary_interpreter(sys.executable):
+            print("sideledger: warning: the hooks point to %s, which is in a temporary cache (uvx or pipx run). "
+                  "Recording stops when that cache is cleaned. %s" % (sys.executable, INSTALL_HINT), file=sys.stderr)
     return 0
+
+
+def _our_interpreters(settings_path):
+    """The interpreters our hooks run, by event. None if the settings file cannot be read."""
+    try:
+        settings = _load_settings(pathlib.Path(os.path.realpath(settings_path)))
+    except (OSError, ValueError):
+        return None
+    found = dict()
+    for event, entries in settings.get("hooks", dict()).items():
+        for entry in entries:
+            for hook in entry.get("hooks") or []:
+                if _is_ours(hook):
+                    try:
+                        found[event] = shlex.split(hook["command"])[0]
+                    except (ValueError, IndexError):
+                        found[event] = hook["command"]
+    return found
+
+
+def _broken_hooks(settings_path):
+    """Our hooks whose interpreter is gone. Claude Code then fails them, and nothing gets recorded."""
+    found = _our_interpreters(settings_path) or dict()
+    return sorted({path for path in found.values() if not os.access(path, os.X_OK)})
+
+
+def cmd_doctor(args):
+    problems, notes = [], []
+    found = _our_interpreters(args.settings)
+    if found is None:
+        problems.append("%s is not valid settings JSON." % args.settings)
+        found = dict()
+    missing = [event for event, _ in HOOK_EVENTS if event not in found]
+    if missing:
+        problems.append("No sideledger hook for %s in %s. Run: sideledger install" % (", ".join(missing), args.settings))
+    for path in sorted(set(found.values())):
+        if not os.access(path, os.X_OK):
+            problems.append("The hooks run %s, which no longer exists, so nothing is recorded. %s" % (path, INSTALL_HINT))
+        elif _temporary_interpreter(path):
+            problems.append("The hooks run %s, from a temporary cache. Recording stops when that cache is cleaned. %s"
+                            % (path, INSTALL_HINT))
+        else:
+            notes.append("Hooks run %s." % path)
+    errors = store.home() / "hook-errors.log"
+    if errors.exists():
+        problems.append("Some commands may not have been recorded. See %s, and delete it once you have looked." % errors)
+    store.connect().close()
+    notes.append("Ledger: %s" % (store.home() / "ledger.db"))
+    for line in notes:
+        print("sideledger: ok: " + line)
+    for line in problems:
+        print("sideledger: problem: " + line)
+    if not problems:
+        print("sideledger: all good. New Claude Code sessions are recorded.")
+    return 1 if problems else 0
 
 
 def cmd_receipt(args):
@@ -156,6 +229,10 @@ def cmd_check(args):
     errors = store.home() / "hook-errors.log"
     if errors.exists():
         print("sideledger: warning: some commands may not have been recorded. See %s, and delete it once you have looked." % errors, file=sys.stderr)
+    # A passing check means little if the hooks cannot run, so say so here, where people look.
+    for path in _broken_hooks(args.settings):
+        print("sideledger: warning: the hooks run %s, which no longer exists, so nothing is being recorded. "
+              "See: sideledger doctor" % path, file=sys.stderr)
     rows = store.unreviewed(conn, root)
     unknown = len(store.unreviewed(conn, root, "unknown"))
     if rows:
@@ -216,11 +293,14 @@ def build_parser():
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("hook", help="called by Claude Code, reads a hook payload on stdin").set_defaults(run=cmd_hook)
     install = sub.add_parser("install", help="add the hooks to Claude Code settings")
-    install.add_argument("--settings", default=str(pathlib.Path.home() / ".claude" / "settings.json"))
+    install.add_argument("--settings", default=DEFAULT_SETTINGS)
     install.set_defaults(run=cmd_install, remove=False)
     uninstall = sub.add_parser("uninstall", help="remove the hooks from Claude Code settings")
-    uninstall.add_argument("--settings", default=str(pathlib.Path.home() / ".claude" / "settings.json"))
+    uninstall.add_argument("--settings", default=DEFAULT_SETTINGS)
     uninstall.set_defaults(run=cmd_install, remove=True)
+    doctor = sub.add_parser("doctor", help="check that the hooks are installed and can run")
+    doctor.add_argument("--settings", default=DEFAULT_SETTINGS)
+    doctor.set_defaults(run=cmd_doctor)
     show = sub.add_parser("receipt", help="print the receipt for a turn or session (default: the latest turn)")
     show.add_argument("--session", help="a session id, or latest. Without --turn, shows the whole session")
     show.add_argument("--turn", type=int)
@@ -229,6 +309,7 @@ def build_parser():
     show.set_defaults(run=cmd_receipt)
     check = sub.add_parser("check", help="exit 1 if this repo has unreviewed irreversible actions (for pre-commit)")
     check.add_argument("--all", action="store_true", help="look at every repo, not just this one")
+    check.add_argument("--settings", default=DEFAULT_SETTINGS, help="the Claude Code settings whose hooks to check")
     check.set_defaults(run=cmd_check)
     ack = sub.add_parser("ack", help="mark unreviewed irreversible actions in this repo as reviewed")
     ack.add_argument("--all", action="store_true", help="every repo, not just this one")
