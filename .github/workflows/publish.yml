@@ -5,8 +5,12 @@ on:
     types: [published]
 
 jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
   pypi-publish:
     name: Build and publish to PyPI
+    needs: test
     runs-on: ubuntu-latest
     environment:
       name: pypi
