@@ -65,7 +65,7 @@ class ReceiptTest(unittest.TestCase):
 
     def test_every_format_states_the_mcp_limit(self):
         self.seed()
-        for args in ((), ("--format", "json"), ("--format", "sarif")):
+        for args in ((), ("--format", "json"), ("--format", "sarif"), ("--format", "markdown")):
             self.assertIn("MCP", run(self.home, "receipt", *args).stdout)
 
     def test_every_format_states_the_command_text_limit(self):
@@ -73,6 +73,23 @@ class ReceiptTest(unittest.TestCase):
         self.assertIn("reads command text only", run(self.home, "receipt").stdout)
         self.assertIn("reads command text only", run(self.home, "receipt", "--format", "json").stdout)
         self.assertIn("reads command text only", run(self.home, "receipt", "--format", "sarif").stdout)
+
+    def test_markdown_for_a_pull_request(self):
+        self.seed()
+        out = run(self.home, "receipt", "--format", "markdown").stdout
+        self.assertTrue(out.startswith("### sideledger receipt"))
+        self.assertIn("**Irreversible (2)**", out)
+        self.assertIn("- `fly deploy --access-token [REDACTED]` (deploy)", out)
+        self.assertIn("Failed, may have partly run.", out)
+        self.assertIn("reads command text only", out)
+        self.assertNotIn("TOKENCANARY", out)
+        # The folder can hold a user name, and a pull request is public.
+        self.assertNotIn("/work/app", out)
+
+    def test_markdown_keeps_backticks_inside_the_code(self):
+        fire(self.home, "bash_deploy", tool_input=dict(command="fly deploy --image `cat tag`"))
+        out = run(self.home, "receipt", "--format", "markdown").stdout
+        self.assertIn("- `` fly deploy --image `cat tag` `` (deploy)", out)
 
     def test_failed_commands_are_marked(self):
         self.seed()

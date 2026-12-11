@@ -2,7 +2,7 @@
 
 A local CLI that gives you a per-turn receipt of what your coding agent changed **outside the repo**: deploys, pushes, database writes and cloud changes.
 
-A clean Git diff can hide a dropped table. File rollback does not undo a deploy. sideledger records each Bash command your agent runs in Claude Code, rates whether it can be undone, and, with a one-line pre-commit hook, warns you before you commit.
+A clean Git diff can hide a dropped table. File rollback does not undo a deploy. sideledger records each Bash command your agent runs in Claude Code, rates whether it can be undone, and shows you a short note when a turn ran something that cannot be undone. With a pre-commit hook it also stops the commit until you have looked.
 
 ![sideledger terminal demo](https://raw.githubusercontent.com/sohaibt/sideledger/main/docs/sideledger-demo.gif)
 
@@ -31,13 +31,14 @@ sideledger install
 sideledger doctor              # checks that the hooks can run
 ```
 
-Install it as a tool, as above. Do not use `uvx` or `pipx run` for `sideledger install`: they run from a cache, the hooks would point into it, and recording stops when that cache is cleaned. `sideledger install` warns if it sees this. Python 3.10 or newer, no dependencies. `sideledger install` adds three hooks to `~/.claude/settings.json` and keeps everything else in that file. Use `--settings PATH` for another file. New Claude Code sessions are then recorded.
+Install it as a tool, as above. Do not use `uvx` or `pipx run` for `sideledger install`: they run from a cache, the hooks would point into it, and recording stops when that cache is cleaned. `sideledger install` warns if it sees this. Python 3.10 or newer, no dependencies. `sideledger install` adds four hooks to `~/.claude/settings.json` and keeps everything else in that file. Use `--settings PATH` for another file. New Claude Code sessions are then recorded.
 
 | Hook | Why |
 | --- | --- |
 | `PostToolUse` (Bash) | Records each command. |
 | `PostToolUseFailure` (Bash) | A deploy that exits non-zero may still have changed something. |
 | `UserPromptSubmit` | Marks where a new turn starts. The prompt text is not stored. |
+| `Stop` | When a turn ends, shows you a short note if that turn ran something irreversible, or something unknown outside the repo. It prints nothing otherwise, and it never blocks or steers the agent. Leave it out with `sideledger install --no-turn-receipt`. |
 
 `sideledger uninstall` removes them again and leaves everything else in the file alone (your ledger in `~/.sideledger` is kept).
 
@@ -48,6 +49,7 @@ sideledger receipt                          # the latest turn
 sideledger receipt --turn 3                 # one turn of the latest session
 sideledger receipt --session latest         # a whole session (or pass a session id)
 sideledger receipt --all                    # include local commands
+sideledger receipt --format markdown        # to paste into a pull request
 sideledger receipt --format json            # or sarif
 
 sideledger check                            # exit 1 if this repo has unreviewed irreversible actions
@@ -57,14 +59,15 @@ sideledger retention 30                     # keep 30 days of history (default 9
 sideledger doctor                           # exit 1 if the hooks are missing or cannot run
 ```
 
-To warn before each commit, in a repo with no pre-commit hook yet:
+To stop commits while a repo has unreviewed irreversible actions, run this inside the repo:
 
 ```sh
-printf '#!/bin/sh\nexec sideledger check\n' > .git/hooks/pre-commit
-chmod +x .git/hooks/pre-commit
+sideledger install --pre-commit
 ```
 
-If `.git/hooks/pre-commit` already exists, the command above would replace it. Add the line `sideledger check || exit 1` to it instead.
+It adds a Git pre-commit hook that runs `sideledger check`. If the repo already has a pre-commit hook, it leaves that hook alone and tells you the line to add to it: `sideledger check || exit 1`.
+
+To show reviewers what ran, paste `sideledger receipt --session latest --format markdown` into the pull request. The ledger stays on your machine, so a CI job cannot see it. The markdown leaves out folder paths, because they can hold your user name. Read it before you post it: commands are redacted by pattern, and an unusual secret can get through.
 
 `check` and `ack` look only at actions recorded in the current repo. `check` still mentions unreviewed actions in other folders, and `--all` covers every repo. `ack` refuses to run inside a Claude Code session, because a person should do the reviewing. That stops the easy route, but it is not a security boundary: an agent that wants to can edit the database or commit with `--no-verify`.
 

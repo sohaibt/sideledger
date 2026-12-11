@@ -16,6 +16,9 @@ from . import __version__, receipt, store
 HOOK_SUFFIX = " -m sideledger hook"
 # PostToolUseFailure matters: a deploy that exits non-zero may still have changed something.
 HOOK_EVENTS = (("UserPromptSubmit", None), ("PostToolUse", "Bash"), ("PostToolUseFailure", "Bash"))
+# Optional: shows a short note when a turn ends, if that turn ran something irreversible or unknown outside the repo.
+TURN_END = ("Stop", None)
+PRE_COMMIT_MARK = "# Added by sideledger install --pre-commit"
 DEFAULT_SETTINGS = str(pathlib.Path.home() / ".claude" / "settings.json")
 # uvx and pipx run start sideledger from a cache. A hook that points there stops working, without a word,
 # the day that cache is cleaned.
@@ -43,7 +46,11 @@ def _log_hook_error(exc):
 
 
 def cmd_hook(_args):
-    """Called by Claude Code. Prints nothing and always exits 0, so it can never block or steer the agent."""
+    """Called by Claude Code. Always exits 0 and never blocks or steers the agent.
+
+    It prints nothing, except at the end of a turn that ran something irreversible or unknown outside the repo.
+    Then it prints a systemMessage, which Claude Code shows to the person and does not give to the agent.
+    """
     try:
         event = json.load(sys.stdin)
         name, session = event.get("hook_event_name"), event.get("session_id") or "unknown"
@@ -58,6 +65,13 @@ def cmd_hook(_args):
                 cwd = os.path.realpath(event.get("cwd") or os.getcwd())
                 store.record(conn, session, cwd, command, name == "PostToolUseFailure")
                 conn.close()
+        elif name == "Stop":
+            conn = store.connect()
+            turn = store.current_turn(conn, session)
+            note = receipt.turn_note(store.actions(conn, session, turn)) if turn is not None else None
+            conn.close()
+            if note:
+                print(json.dumps(dict(systemMessage=note)))
     except Exception as exc:
         _log_hook_error(exc)
     return 0
@@ -91,7 +105,42 @@ def _without_ours(entries):
     return kept
 
 
+def _git_hooks_dir():
+    found = subprocess.run(["git", "rev-parse", "--git-path", "hooks"], capture_output=True, text=True)
+    if found.returncode != 0 or not found.stdout.strip():
+        return None
+    return pathlib.Path(found.stdout.strip()).resolve()
+
+
+def install_pre_commit():
+    """Add a Git pre-commit hook to this repo. Never changes a hook that someone else wrote."""
+    try:
+        hooks = _git_hooks_dir()
+    except OSError:
+        hooks = None
+    if hooks is None:
+        print("sideledger: this folder is not in a Git repo, so no pre-commit hook was added.", file=sys.stderr)
+        return 2
+    path = hooks / "pre-commit"
+    if path.exists():
+        text = path.read_text(errors="replace")
+        if "sideledger check" in text:
+            print("sideledger: %s already runs sideledger check." % path)
+            return 0
+        print("sideledger: %s already exists, so it was not changed. Add this line to it: sideledger check || exit 1" % path,
+              file=sys.stderr)
+        return 1
+    hooks.mkdir(parents=True, exist_ok=True)
+    # The full interpreter path, like the Claude Code hooks: Git may run this with another PATH.
+    path.write_text("#!/bin/sh\n%s\nexec %s -m sideledger check\n" % (PRE_COMMIT_MARK, shlex.quote(sys.executable)))
+    path.chmod(0o755)
+    print("sideledger: added %s. Commits in this repo now stop while it has unreviewed irreversible actions." % path)
+    return 0
+
+
 def cmd_install(args):
+    if getattr(args, "pre_commit", False):
+        return install_pre_commit()
     # realpath: settings files are often symlinks into a dotfiles repo, and replacing the link would break that.
     path = pathlib.Path(os.path.realpath(args.settings))
     try:
@@ -102,16 +151,17 @@ def cmd_install(args):
     # The full interpreter path, because Claude Code may not have this venv on its PATH.
     command = shlex.quote(sys.executable) + HOOK_SUFFIX
     hooks = settings.setdefault("hooks", dict())
-    if args.remove:
-        for event in list(hooks):
-            hooks[event] = _without_ours(hooks[event])
-            if not hooks[event]:
-                del hooks[event]
-    for event, matcher in () if args.remove else HOOK_EVENTS:
+    # Take all of ours out first, so a hook that is no longer wanted (such as the turn note) does not stay behind.
+    for event in list(hooks):
+        hooks[event] = _without_ours(hooks[event])
+        if not hooks[event]:
+            del hooks[event]
+    wanted = () if args.remove else HOOK_EVENTS + ((TURN_END,) if args.turn_receipt else ())
+    for event, matcher in wanted:
         entry = dict(hooks=[dict(type="command", command=command)])
         if matcher:
             entry["matcher"] = matcher
-        hooks[event] = _without_ours(hooks.get(event, [])) + [entry]
+        hooks.setdefault(event, []).append(entry)
     path.parent.mkdir(parents=True, exist_ok=True)
     mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".settings-")
@@ -176,6 +226,10 @@ def cmd_doctor(args):
         problems.append("Some commands may not have been recorded. See %s, and delete it once you have looked." % errors)
     store.connect().close()
     notes.append("Ledger: %s" % (store.home() / "ledger.db"))
+    if TURN_END[0] in found:
+        notes.append("A short note shows at the end of a turn that needs a look.")
+    else:
+        notes.append("No note at the end of a turn (sideledger install adds it).")
     for line in notes:
         print("sideledger: ok: " + line)
     for line in problems:
@@ -294,6 +348,10 @@ def build_parser():
     sub.add_parser("hook", help="called by Claude Code, reads a hook payload on stdin").set_defaults(run=cmd_hook)
     install = sub.add_parser("install", help="add the hooks to Claude Code settings")
     install.add_argument("--settings", default=DEFAULT_SETTINGS)
+    install.add_argument("--no-turn-receipt", dest="turn_receipt", action="store_false",
+                         help="do not show a short note at the end of a turn that ran something irreversible or unknown")
+    install.add_argument("--pre-commit", action="store_true",
+                         help="instead, add a Git pre-commit hook that runs sideledger check to the repo you are in")
     install.set_defaults(run=cmd_install, remove=False)
     uninstall = sub.add_parser("uninstall", help="remove the hooks from Claude Code settings")
     uninstall.add_argument("--settings", default=DEFAULT_SETTINGS)
